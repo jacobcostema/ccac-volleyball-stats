@@ -1476,7 +1476,7 @@ function renderPlayers() {
 
   const sorted = totals.sort((a, b) => b.k - a.k);
   document.getElementById('playersTable').innerHTML = `
-    <thead><tr><th>Player</th><th>Position</th><th>MP</th>${STAT_FIELDS.map(f => `<th>${f.toUpperCase()}</th>`).join('')}<th>Hit%</th><th>Blk</th><th>Pts</th></tr></thead>
+    <thead><tr><th>Player</th><th>Position</th><th>MP</th>${STAT_FIELDS.map(f => `<th>${f.toUpperCase()}</th>` + (f === 'k' ? '<th title="Kills per set played">K/S</th>' : '')).join('')}<th>Hit%</th><th>Blk</th><th>Pts</th></tr></thead>
     <tbody>
       ${sorted.map(p => {
         const c = computed(p);
@@ -1487,7 +1487,7 @@ function renderPlayers() {
             ${POSITIONS.map(pos => `<option value="${pos}" ${positions[p.name] === pos ? 'selected' : ''}>${pos}</option>`).join('')}
           </select></td>
           <td>${p.matches}</td>
-          ${STAT_FIELDS.map(f => `<td>${p[f]}</td>`).join('')}
+          ${STAT_FIELDS.map(f => `<td>${p[f]}</td>` + (f === 'k' ? `<td>${p.sp > 0 ? (p.k / p.sp).toFixed(2) : '—'}</td>` : '')).join('')}
           <td>${(c.pct * 100).toFixed(1)}%</td><td>${fmtNum(c.blocks)}</td><td>${fmtNum(c.points)}</td>
         </tr>`;
       }).join('')}
