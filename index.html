@@ -305,6 +305,15 @@ input:focus, select:focus { outline: none; border-color: var(--purple); }
 /* ---------- mobile ---------- */
 html, body { overflow-x: hidden; -webkit-text-size-adjust: 100%; }
 
+.compare-pickers { display: flex; align-items: flex-end; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
+.compare-pick { display: flex; flex-direction: column; gap: 4px; flex: 1 1 240px; min-width: 0; }
+.compare-pick select { width: 100%; }
+.compare-table th:not(:first-child), .compare-table td:not(:first-child) { text-align: right; width: 32%; }
+.compare-table td.better { color: var(--green); font-weight: 800; }
+.compare-table td.better::before { content: '▲ '; font-size: 9px; vertical-align: 2px; }
+.compare-table th.team-col { text-transform: none; letter-spacing: 0; font-size: 12.5px; color: var(--text); white-space: normal; }
+.compare-leaders { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.compare-leaders h4 { margin: 0 0 8px; font-size: 12px; color: var(--text-mute); font-weight: 700; }
 @media (max-width: 768px) {
   .app { flex-direction: column; }
 
@@ -521,6 +530,7 @@ function hashBrand(id) {
         <button class="nav-item" data-view="players"><span class="nav-ico">🎽</span> Players</button>
         <button class="nav-item" data-view="goals"><span class="nav-ico">🎯</span> Goals</button>
         <button class="nav-item" data-view="trends"><span class="nav-ico">📈</span> Trends</button>
+        <button class="nav-item" data-view="compare"><span class="nav-ico">⇄</span> Compare</button>
         <button class="nav-item" data-view="settings"><span class="nav-ico">⚙</span> Settings</button>
       </nav>
     </div>
@@ -725,6 +735,32 @@ function hashBrand(id) {
           <div class="card-header"><h3>Player Goals &mdash; Same 10 Games</h3><span class="card-sub">By position &middot; targets from the goals doc</span></div>
           <div id="trendPlayersWrap" class="table-scroll"></div>
           <div id="trendUnassigned" class="hidden" style="margin-top:12px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- COMPARE -->
+    <section class="view hidden" id="view-compare">
+      <header class="view-header">
+        <div><h1>Compare Teams</h1><p class="subtitle">Pick any two teams to see their season stats side by side</p></div>
+      </header>
+      <div class="compare-pickers">
+        <label class="compare-pick"><span class="card-sub">Team A</span><select id="compareA" aria-label="First team to compare"></select></label>
+        <button type="button" class="btn btn-secondary btn-small" id="compareSwap" title="Swap teams" aria-label="Swap teams">⇄</button>
+        <label class="compare-pick"><span class="card-sub">Team B</span><select id="compareB" aria-label="Second team to compare"></select></label>
+      </div>
+      <div class="card" style="margin-bottom:20px;">
+        <div class="card-header"><h3>Season Stats</h3><span class="card-sub">Per-set rates &middot; the better value in each row is highlighted</span></div>
+        <div class="table-scroll"><table class="stats-table tabular compare-table" id="compareTable"></table></div>
+      </div>
+      <div class="dash-grid">
+        <div class="card">
+          <div class="card-header"><h3>Head to Head</h3><span class="card-sub" id="compareH2hSub"></span></div>
+          <div id="compareH2h" class="recent-list"></div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h3>Top Hitters</h3><span class="card-sub">Season kills</span></div>
+          <div id="compareLeaders" class="compare-leaders"></div>
         </div>
       </div>
     </section>
@@ -1171,6 +1207,7 @@ function renderCurrentView() {
   if (currentView === 'players') renderPlayers();
   if (currentView === 'goals') renderGoals();
   if (currentView === 'trends' && window.renderTrends) renderTrends();
+  if (currentView === 'compare') renderCompare();
   if (currentView === 'settings') renderSettings();
 }
 
@@ -1308,6 +1345,116 @@ document.getElementById('deleteMatchBtn').addEventListener('click', async () => 
   toast('Match deleted');
   switchView('matches');
 });
+
+/* ---------- compare ---------- */
+// Reads straight from the bundled SNAPSHOT so any two teams can be compared without loading each team's feed.
+let compareA = null, compareB = null;
+function compareTeamName(id) {
+  const t = SNAPSHOT.teams.find(x => x.id === id);
+  return (t && t.name) || TEAM_NAME_FALLBACK[id] || id;
+}
+function compareSummary(id) {
+  const ms = (SNAPSHOT.matches && SNAPSHOT.matches[id]) || [];
+  const t = SNAPSHOT.teams.find(x => x.id === id) || {};
+  const tot = { k: 0, e: 0, ta: 0, a: 0, sa: 0, se: 0, d: 0, bs: 0, ba: 0, re: 0 };
+  let sets = 0, setsWon = 0, setsLost = 0;
+  ms.forEach(m => {
+    sets += Number(m.sets) || 0;
+    String(m.setScores || '').split(',').forEach(sc => {
+      const [x, y] = sc.trim().split('-').map(Number);
+      if (isNaN(x) || isNaN(y)) return;
+      if (x > y) setsWon++; else if (y > x) setsLost++;
+    });
+    (m.players || []).forEach(p => Object.keys(tot).forEach(f => tot[f] += Number(p[f]) || 0));
+  });
+  const per = v => sets > 0 ? v / sets : null;
+  const blocks = tot.bs + tot.ba * 0.5;
+  return {
+    id, matches: ms, sets,
+    wins: ms.filter(m => m.result === 'W').length,
+    losses: ms.filter(m => m.result === 'L').length,
+    confRecord: t.confRecord || '—',
+    setPct: (setsWon + setsLost) > 0 ? setsWon / (setsWon + setsLost) : null,
+    hitPct: tot.ta > 0 ? (tot.k - tot.e) / tot.ta : null,
+    kps: per(tot.k), aps: per(tot.a), sas: per(tot.sa), ses: per(tot.se),
+    dps: per(tot.d), bps: per(blocks), res: per(tot.re),
+    eps: per(tot.k + tot.sa + blocks),
+    errps: per(tot.e + tot.se + tot.re),
+  };
+}
+const COMPARE_ROWS = [
+  { label: 'Record', get: s => `${s.wins}-${s.losses}`, val: s => (s.wins + s.losses) ? s.wins / (s.wins + s.losses) : null, hi: true },
+  { label: 'Conference record', get: s => s.confRecord, val: () => null },
+  { label: 'Matches / sets played', get: s => `${s.matches.length} / ${s.sets}`, val: () => null },
+  { label: 'Set win %', key: 'setPct', fmt: v => (v * 100).toFixed(1) + '%', hi: true },
+  { label: 'Hitting %', key: 'hitPct', fmt: v => v.toFixed(3).replace(/^0/, '').replace(/^-0/, '-'), hi: true },
+  { label: 'Earned points / set', key: 'eps', fmt: v => v.toFixed(2), hi: true },
+  { label: 'Error points / set', key: 'errps', fmt: v => v.toFixed(2), hi: false },
+  { label: 'Kills / set', key: 'kps', fmt: v => v.toFixed(2), hi: true },
+  { label: 'Assists / set', key: 'aps', fmt: v => v.toFixed(2), hi: true },
+  { label: 'Aces / set', key: 'sas', fmt: v => v.toFixed(2), hi: true },
+  { label: 'Service errors / set', key: 'ses', fmt: v => v.toFixed(2), hi: false },
+  { label: 'Digs / set', key: 'dps', fmt: v => v.toFixed(2), hi: true },
+  { label: 'Blocks / set', key: 'bps', fmt: v => v.toFixed(2), hi: true },
+  { label: 'Reception errors / set', key: 'res', fmt: v => v.toFixed(2), hi: false },
+];
+function fillCompareSelect(sel, value) {
+  sel.innerHTML = SNAPSHOT.confs.map(c => {
+    const teams = SNAPSHOT.teams.filter(t => (t.conf || 'ccac') === c.id && (SNAPSHOT.matches[t.id] || []).length)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    if (!teams.length) return '';
+    return `<optgroup label="${escapeHtml(c.name)}">${teams.map(t => `<option value="${t.id}">${escapeHtml(t.name)}</option>`).join('')}</optgroup>`;
+  }).join('');
+  sel.value = value;
+}
+// Two teams played each other when one has a match on the same date whose set scores are the other's mirrored.
+function headToHead(a, b) {
+  const flip = sc => String(sc || '').split(',').map(x => x.trim().split('-').reverse().join('-')).join(', ');
+  const norm = sc => String(sc || '').split(',').map(x => x.trim()).join(', ');
+  return a.matches.filter(m => b.matches.some(o => o.date === m.date && norm(o.setScores) === flip(m.setScores)))
+    .sort((x, y) => (y.date || '').localeCompare(x.date || ''));
+}
+function renderCompare() {
+  const selA = document.getElementById('compareA'), selB = document.getElementById('compareB');
+  if (!compareA) compareA = activeTeamId;
+  if (!compareB || compareB === compareA) {
+    const same = SNAPSHOT.teams.filter(t => (t.conf || 'ccac') === (CONF_OF[compareA] || 'ccac') && t.id !== compareA && (SNAPSHOT.matches[t.id] || []).length);
+    compareB = (same[0] || SNAPSHOT.teams.find(t => t.id !== compareA)).id;
+  }
+  fillCompareSelect(selA, compareA);
+  fillCompareSelect(selB, compareB);
+  const A = compareSummary(compareA), B = compareSummary(compareB);
+  const nameA = compareTeamName(compareA), nameB = compareTeamName(compareB);
+
+  document.getElementById('compareTable').innerHTML = `
+    <thead><tr><th>Stat</th><th class="team-col">${escapeHtml(nameA)}</th><th class="team-col">${escapeHtml(nameB)}</th></tr></thead>
+    <tbody>${COMPARE_ROWS.map(r => {
+      const va = r.val ? r.val(A) : A[r.key], vb = r.val ? r.val(B) : B[r.key];
+      const show = (s, v) => r.get ? r.get(s) : (v == null ? '—' : r.fmt(v));
+      let ca = '', cb = '';
+      if (va != null && vb != null && va !== vb && r.hi !== undefined) {
+        const aBetter = r.hi ? va > vb : va < vb;
+        (aBetter ? (ca = 'better') : (cb = 'better'));
+      }
+      return `<tr><td>${r.label}</td><td class="${ca}">${escapeHtml(show(A, va))}</td><td class="${cb}">${escapeHtml(show(B, vb))}</td></tr>`;
+    }).join('')}</tbody>`;
+
+  const h2h = headToHead(A, B);
+  const aw = h2h.filter(m => m.result === 'W').length;
+  document.getElementById('compareH2hSub').textContent = h2h.length ? `${nameA} ${aw}-${h2h.length - aw}` : '';
+  document.getElementById('compareH2h').innerHTML = h2h.length ? h2h.map(m => `
+    <div class="recent-row"><span>${formatDate(m.date)} &middot; ${escapeHtml(m.setScores || '')}</span>
+    <span class="pill ${m.result === 'W' ? 'pill-w' : 'pill-l'}">${m.result === 'W' ? escapeHtml(nameA) : escapeHtml(nameB)}</span></div>
+  `).join('') : '<div class="card-sub">These teams haven’t played each other in the matches on file.</div>';
+
+  const leaders = s => aggregatePlayers(s.matches).sort((x, y) => y.k - x.k).slice(0, 5);
+  const col = (name, s) => `<div><h4>${escapeHtml(name)}</h4>${leaders(s).map(p => `
+    <div class="leader-row"><span class="name">${escapeHtml(p.name)}</span><span class="stat tabular">${p.k} K</span></div>`).join('') || '<div class="card-sub">No player stats.</div>'}</div>`;
+  document.getElementById('compareLeaders').innerHTML = col(nameA, A) + col(nameB, B);
+}
+document.getElementById('compareA').addEventListener('change', e => { compareA = e.target.value; renderCompare(); });
+document.getElementById('compareB').addEventListener('change', e => { compareB = e.target.value; renderCompare(); });
+document.getElementById('compareSwap').addEventListener('click', () => { [compareA, compareB] = [compareB, compareA]; renderCompare(); });
 
 /* ---------- players ---------- */
 function renderPlayers() {
