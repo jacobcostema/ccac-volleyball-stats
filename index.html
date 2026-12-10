@@ -222,6 +222,12 @@ a { color: var(--purple); }
 .table-scroll { overflow-x: auto; }
 .stats-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .stats-table th { text-align: left; padding: 12px 14px; color: var(--text-mute); font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.sort-btn { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; border-radius: 6px; padding: 2px 4px; margin: -2px -4px; }
+.sort-btn:hover { color: var(--purple-dark); }
+.sort-btn.active { color: var(--purple-dark); }
+.sort-btn:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; }
+.sort-arrow { font-size: 9px; opacity: 0.55; }
+.sort-btn.active .sort-arrow { opacity: 1; }
 .stats-table td { padding: 10px 14px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .stats-table tbody tr:last-child td { border-bottom: none; }
 .stats-table tbody tr.clickable:hover { background: var(--purple-light); color: var(--purple-dark); cursor: pointer; }
@@ -1457,6 +1463,32 @@ document.getElementById('compareB').addEventListener('change', e => { compareB =
 document.getElementById('compareSwap').addEventListener('click', () => { [compareA, compareB] = [compareB, compareA]; renderCompare(); });
 
 /* ---------- players ---------- */
+// Box-score style hitting percentage: .262, -.050, 1.000
+function fmtHitPct(v) {
+  if (v == null || isNaN(v)) return '—';
+  const t = Math.abs(v).toFixed(3).replace(/^0/, '');
+  return (v < 0 ? '-' : '') + t;
+}
+const playerHit = p => p.ta > 0 ? (p.k - p.e) / p.ta : null;
+const stat = key => ({ key, label: key.toUpperCase(), cell: p => p[key] });
+const PLAYER_COLS = [
+  { key: 'name', label: 'Player', text: true, cell: p => escapeHtml(p.name) },
+  { key: 'pos', label: 'Position', text: true, sortVal: p => positions[p.name] || null,
+    cell: p => `<select class="posSelect" data-name="${escapeHtml(p.name)}" aria-label="Position for ${escapeHtml(p.name)}">
+      <option value="">Position…</option>
+      ${POSITIONS.map(pos => `<option value="${pos}" ${positions[p.name] === pos ? 'selected' : ''}>${pos}</option>`).join('')}
+    </select>` },
+  { key: 'matches', label: 'MP', title: 'Matches played', cell: p => p.matches },
+  stat('sp'),
+  stat('k'),
+  { key: 'kps', label: 'K/S', title: 'Kills per set played', sortVal: p => p.sp > 0 ? p.k / p.sp : null,
+    cell: p => p.sp > 0 ? (p.k / p.sp).toFixed(2) : '—' },
+  { key: 'hit', label: 'Hit%', title: 'Hitting percentage', sortVal: playerHit, cell: p => fmtHitPct(playerHit(p)) },
+  ...['e', 'ta', 'a', 'sa', 'se', 'd', 'bs', 'ba', 're'].map(stat),
+  { key: 'blk', label: 'Blk', title: 'Total blocks', sortVal: p => computed(p).blocks, cell: p => fmtNum(computed(p).blocks) },
+  { key: 'pts', label: 'Pts', title: 'Points', sortVal: p => computed(p).points, cell: p => fmtNum(computed(p).points) },
+];
+let playerSort = { key: 'k', dir: 'desc' };
 function renderPlayers() {
   document.getElementById('rosterChips').innerHTML = roster.map(name => `
     <span class="chip">${escapeHtml(name)} <button data-name="${escapeHtml(name)}" class="removePlayerBtn">✕</button></span>
@@ -1474,25 +1506,38 @@ function renderPlayers() {
   if (totals.length === 0) { empty.classList.remove('hidden'); wrap.classList.add('hidden'); return; }
   empty.classList.add('hidden'); wrap.classList.remove('hidden');
 
-  const sorted = totals.sort((a, b) => b.k - a.k);
-  document.getElementById('playersTable').innerHTML = `
-    <thead><tr><th>Player</th><th>Position</th><th>MP</th>${STAT_FIELDS.map(f => `<th>${f.toUpperCase()}</th>` + (f === 'k' ? '<th title="Kills per set played">K/S</th>' : '')).join('')}<th>Hit%</th><th>Blk</th><th>Pts</th></tr></thead>
+  const tbl = document.getElementById('playersTable');
+  const val = (p, col) => col.sortVal ? col.sortVal(p) : p[col.key];
+  const sorted = [...totals].sort((a, b) => {
+    const col = PLAYER_COLS.find(c => c.key === playerSort.key) || PLAYER_COLS.find(c => c.key === 'k');
+    const va = val(a, col), vb = val(b, col);
+    // Players with no value for this stat (e.g. no attempts) always sink to the bottom.
+    if (va == null && vb == null) return a.name.localeCompare(b.name);
+    if (va == null) return 1;
+    if (vb == null) return -1;
+    const cmp = typeof va === 'string' ? va.localeCompare(vb) : va - vb;
+    return (playerSort.dir === 'asc' ? cmp : -cmp) || a.name.localeCompare(b.name);
+  });
+  tbl.innerHTML = `
+    <thead><tr>${PLAYER_COLS.map(c => {
+      const active = c.key === playerSort.key;
+      const aria = active ? (playerSort.dir === 'asc' ? 'ascending' : 'descending') : 'none';
+      const arrow = active ? (playerSort.dir === 'asc' ? '▲' : '▼') : '↕';
+      return `<th aria-sort="${aria}"><button type="button" class="sort-btn ${active ? 'active' : ''}" data-key="${c.key}" title="${escapeHtml(c.title || c.label)}: sort">${c.label} <span class="sort-arrow" aria-hidden="true">${arrow}</span></button></th>`;
+    }).join('')}</tr></thead>
     <tbody>
-      ${sorted.map(p => {
-        const c = computed(p);
-        return `<tr>
-          <td>${escapeHtml(p.name)}</td>
-          <td><select class="posSelect" data-name="${escapeHtml(p.name)}">
-            <option value="">Position…</option>
-            ${POSITIONS.map(pos => `<option value="${pos}" ${positions[p.name] === pos ? 'selected' : ''}>${pos}</option>`).join('')}
-          </select></td>
-          <td>${p.matches}</td>
-          ${STAT_FIELDS.map(f => `<td>${p[f]}</td>` + (f === 'k' ? `<td>${p.sp > 0 ? (p.k / p.sp).toFixed(2) : '—'}</td>` : '')).join('')}
-          <td>${(c.pct * 100).toFixed(1)}%</td><td>${fmtNum(c.blocks)}</td><td>${fmtNum(c.points)}</td>
-        </tr>`;
-      }).join('')}
+      ${sorted.map(p => `<tr>${PLAYER_COLS.map(c => `<td>${c.cell(p)}</td>`).join('')}</tr>`).join('')}
     </tbody>
   `;
+  tbl.querySelectorAll('.sort-btn').forEach(btn => btn.addEventListener('click', () => {
+    const key = btn.dataset.key;
+    const col = PLAYER_COLS.find(c => c.key === key);
+    if (playerSort.key === key) playerSort.dir = playerSort.dir === 'asc' ? 'desc' : 'asc';
+    else playerSort = { key, dir: col.text ? 'asc' : 'desc' }; // names A→Z first, stats highest first
+    renderPlayers();
+    const again = document.querySelector(`#playersTable .sort-btn[data-key="${key}"]`);
+    if (again) again.focus();
+  }));
   document.querySelectorAll('.posSelect').forEach(sel => {
     sel.addEventListener('change', async () => {
       const name = sel.dataset.name;
