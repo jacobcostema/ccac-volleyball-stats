@@ -232,6 +232,9 @@ a { color: var(--purple); }
 .stats-table tbody tr:last-child td { border-bottom: none; }
 .stats-table tbody tr.clickable:hover { background: var(--purple-light); color: var(--purple-dark); cursor: pointer; }
 .league-card { margin-bottom: 20px; }
+.league-corr { margin-top: 12px; font-size: 13px; line-height: 1.5; }
+.league-corr strong { white-space: nowrap; font-size: 16px; font-variant-numeric: tabular-nums; }
+.league-corr .card-sub { display: block; margin-top: 2px; }
 .league-table tbody tr.league-row { cursor: pointer; }
 .league-table tbody tr.league-row:hover { background: var(--purple-light); color: var(--purple-dark); }
 .league-table tbody tr.league-row-active { background: var(--purple-light); color: var(--purple-dark); }
@@ -561,12 +564,13 @@ function hashBrand(id) {
       <div class="card league-card">
         <div class="card-header">
           <h3>Team Comparison</h3>
-          <span class="card-sub">Ranked by earned points per set &middot; click a team to dive in</span>
+          <span class="card-sub">Ranked by conference record &middot; click a team to dive in</span>
           <button class="btn btn-secondary btn-small" id="refreshLeagueBtn">Refresh</button>
         </div>
         <div class="table-scroll">
           <table class="stats-table league-table" id="leagueTable"></table>
         </div>
+        <div id="leagueCorr" class="league-corr hidden"></div>
         <div id="leagueErrorsBox" class="hidden" style="margin-top:10px; font-size:12px; color:var(--red);"></div>
       </div>
 
@@ -952,6 +956,47 @@ async function loadLeagueMatches() {
 }
 document.getElementById('refreshLeagueBtn').addEventListener('click', () => loadLeagueMatches());
 
+// Conference win % from a "W-L" record, or null when there isn't one.
+function confWinPct(rec) {
+  const m = /^(\d+)-(\d+)$/.exec(rec || '');
+  const games = m ? +m[1] + +m[2] : 0;
+  return games ? +m[1] / games : null;
+}
+// Adds conference ranks to rows already sorted by confPct. Equal records share a
+// rank: `rankLabel` is what's shown (T4), `rankAvg` is the average place, which is
+// the usual way to treat ties in a correlation.
+function addConfRanks(rows) {
+  rows.forEach(t => {
+    if (t.confPct == null) { t.rankLabel = '—'; t.rankAvg = null; return; }
+    const first = rows.findIndex(o => o.confPct === t.confPct) + 1;
+    const tied = rows.filter(o => o.confPct === t.confPct).length;
+    t.rankLabel = (tied > 1 ? 'T' : '') + first;
+    t.rankAvg = first + (tied - 1) / 2;
+  });
+}
+// Pearson correlation of [x, y] pairs, or null when it isn't defined.
+function pearson(pairs) {
+  const n = pairs.length;
+  if (n < 3) return null;
+  const mx = pairs.reduce((a, p) => a + p[0], 0) / n, my = pairs.reduce((a, p) => a + p[1], 0) / n;
+  let xy = 0, xx = 0, yy = 0;
+  pairs.forEach(([x, y]) => { xy += (x - mx) * (y - my); xx += (x - mx) ** 2; yy += (y - my) ** 2; });
+  return xx && yy ? xy / Math.sqrt(xx * yy) : null;
+}
+function renderLeagueCorr(rows) {
+  const box = document.getElementById('leagueCorr');
+  const pairs = rows.filter(t => t.eps != null && t.rankAvg != null).map(t => [t.eps, t.rankAvg]);
+  const r = leagueLoaded ? pearson(pairs) : null;
+  box.classList.toggle('hidden', r == null);
+  if (r == null) return;
+  const size = Math.abs(r);
+  const strength = size >= 0.9 ? 'Very strong' : size >= 0.7 ? 'Strong' : size >= 0.4 ? 'Moderate' : size >= 0.2 ? 'Weak' : 'Little or no';
+  const meaning = size < 0.2 ? 'link between earned points per set and conference rank.'
+    : `link: teams that earn more points per set tend to rank ${r < 0 ? 'higher' : 'lower'}.`;
+  box.innerHTML = `Correlation, earned pts/set and conference rank: <strong>r = ${r.toFixed(2).replace('-', '\u2212')}</strong>
+    <span class="card-sub">${strength} ${meaning} Negative is expected because 1st place is the lowest rank number; \u22121 would be a perfect match. ${pairs.length} teams, earned points from all matches.</span>`;
+}
+
 function renderLeagueTable() {
   const wrap = document.getElementById('leagueTable');
   if (!wrap) return;
@@ -970,8 +1015,11 @@ function renderLeagueTable() {
       (m.players || []).forEach(p => { k += p.k || 0; sa += p.sa || 0; bs += p.bs || 0; ba += p.ba || 0; });
     });
     const eps = sets > 0 ? (k + sa + bs + ba * 0.5) / sets : null;
-    return { ...t, matchCount: ms.length, wins, losses, eps };
-  }).filter(t => t.matchCount > 0).sort((a, b) => (b.eps ?? -1) - (a.eps ?? -1));
+    return { ...t, matchCount: ms.length, wins, losses, eps, confPct: confWinPct(t.confRecord) };
+  }).filter(t => t.matchCount > 0).sort((a, b) =>
+    (b.confPct ?? -1) - (a.confPct ?? -1) || b.wins / b.matchCount - a.wins / a.matchCount);
+  addConfRanks(rows);
+  renderLeagueCorr(rows);
   if (rows.length === 0) {
     wrap.innerHTML = `<tbody><tr><td class="card-sub" style="padding:14px;">${leagueLoading ? 'Loading…' : 'No teams with match data yet.'}</td></tr></tbody>`;
     return;
@@ -979,9 +1027,9 @@ function renderLeagueTable() {
   wrap.innerHTML = `
     <thead><tr><th>#</th><th>Team</th><th>Overall</th><th>Conf</th><th>Earned Pts / Set</th></tr></thead>
     <tbody>
-      ${rows.map((t, i) => `
+      ${rows.map(t => `
         <tr class="league-row ${t.id === activeTeamId ? 'league-row-active' : ''}" data-team="${t.id}">
-          <td>${i + 1}</td>
+          <td>${t.rankLabel}</td>
           <td>${escapeHtml(t.name)}</td>
           <td>${t.wins}-${t.losses}</td>
           <td>${escapeHtml(t.confRecord || '—')}</td>
